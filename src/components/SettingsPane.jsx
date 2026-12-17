@@ -1,15 +1,33 @@
-import React, { useState } from 'react';
-import { X, Bell, User, Clock, RefreshCw } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { X, Bell, RefreshCw } from 'lucide-react';
 import { useTasks } from '../contexts/TaskContext';
-import { requestNotificationPermission, scheduleTaskReminder } from '../services/notifications';
+import {
+  requestNotificationPermission,
+  scheduleTaskReminder,
+  cleanupOrphanedSchedules,
+  getActiveSchedules
+} from '../services/notifications';
 
 export default function SettingsPane({ isOpen, onClose }) {
-  const { identity, setIdentity, carryForwardTasks, tasks } = useTasks();
-  const [notificationsEnabled, setNotificationsEnabled] = useState(localStorage.getItem('notifications_enabled') === 'true');
+  const { tasks } = useTasks();
+  const [notificationsEnabled, setNotificationsEnabled] = useState(
+    () =>
+      localStorage.getItem('notifications_enabled') === 'true' &&
+      typeof Notification !== 'undefined' &&
+      Notification.permission === 'granted'
+  );
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncStatus, setSyncStatus] = useState('');
   const [isTestingPush, setIsTestingPush] = useState(false);
   const [testPushStatus, setTestPushStatus] = useState('');
+
+  useEffect(() => {
+    if (isOpen && typeof Notification !== 'undefined') {
+      const granted = Notification.permission === 'granted';
+      const stored = localStorage.getItem('notifications_enabled') === 'true';
+      setNotificationsEnabled(granted && stored);
+    }
+  }, [isOpen]);
 
   const handleTestNotification = async () => {
     setIsTestingPush(true);
@@ -29,19 +47,15 @@ export default function SettingsPane({ isOpen, onClose }) {
     }
   };
 
-  const handleIdentityChange = (id) => {
-    setIdentity(id);
-  };
-
   const handleNotificationsToggle = async (e) => {
     const enabled = e.target.checked;
     setNotificationsEnabled(enabled);
-    localStorage.setItem('notifications_enabled', enabled);
+    localStorage.setItem('notifications_enabled', String(enabled));
     if (enabled) {
-      const granted = await requestNotificationPermission(identity);
+      const granted = await requestNotificationPermission();
       if (!granted) {
         setNotificationsEnabled(false);
-        localStorage.setItem('notifications_enabled', false);
+        localStorage.setItem('notifications_enabled', 'false');
         alert('Notification permission denied. Please enable it in your browser settings.');
       }
     }
@@ -49,21 +63,55 @@ export default function SettingsPane({ isOpen, onClose }) {
 
   const handleResyncReminders = async () => {
     const recurringTasks = (tasks || []).filter(t => t.is_recurring && t.reminder_time);
-    if (recurringTasks.length === 0) {
-      setSyncStatus('No recurring tasks with reminders found.');
-      return;
-    }
-
     setIsSyncing(true);
-    setSyncStatus(`Resyncing ${recurringTasks.length} recurring reminder(s)...`);
+    setSyncStatus('Cleaning up old schedules and syncing...');
+
     try {
-      for (const t of recurringTasks) {
-        await scheduleTaskReminder(t);
+      let cleanedCount = 0;
+      try {
+        const cleanup = await cleanupOrphanedSchedules();
+        cleanedCount = cleanup.deletedCount || 0;
+      } catch (err) {
+        console.warn('Schedule cleanup warning:', err.message);
       }
-      setSyncStatus(`Successfully resynced ${recurringTasks.length} reminder(s) to your timezone!`);
+
+      if (recurringTasks.length === 0) {
+        setSyncStatus(
+          cleanedCount > 0
+            ? `Cleaned up ${cleanedCount} old schedule(s). No active recurring tasks found.`
+            : 'No recurring tasks with reminders found.'
+        );
+        return;
+      }
+
+      let successCount = 0;
+      const errors = [];
+      for (const t of recurringTasks) {
+        const result = await scheduleTaskReminder(t);
+        if (result.ok) {
+          successCount++;
+        } else {
+          errors.push(`"${t.title}": ${result.error}`);
+        }
+      }
+
+      let activeInfo = '';
+      try {
+        const active = await getActiveSchedules();
+        activeInfo = ` (${active.count} active on QStash)`;
+      } catch {
+        // Ignore diagnostic count failure
+      }
+
+      if (errors.length === 0) {
+        const cleanedNote = cleanedCount > 0 ? ` Cleaned up ${cleanedCount} old.` : '';
+        setSyncStatus(`✅ Synced ${successCount} recurring reminder(s)${activeInfo}.${cleanedNote}`);
+      } else {
+        setSyncStatus(`⚠️ ${successCount} synced, ${errors.length} failed${activeInfo}. ${errors[0]}`);
+      }
     } catch (err) {
       console.error('Failed to resync reminders:', err);
-      setSyncStatus('Failed to resync some reminders. Try again.');
+      setSyncStatus(`❌ Failed to resync: ${err.message}`);
     } finally {
       setIsSyncing(false);
     }
@@ -81,47 +129,21 @@ export default function SettingsPane({ isOpen, onClose }) {
           </button>
         </div>
 
-        <div className="p-6 flex-1 overflow-y-auto space-y-8">
-          {/* Identity Section */}
+        <div className="p-6 flex-1 overflow-y-auto space-y-6">
           <section className="space-y-4">
             <div className="flex items-center gap-2 text-slate-800 font-semibold mb-2">
-              <User size={18} className="text-brand-500"/>
-              <h3>Who is using this device?</h3>
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              {['Pattu', 'Thangam'].map(person => (
-                <button
-                  key={person}
-                  onClick={() => handleIdentityChange(person)}
-                  className={`py-3 px-4 rounded-xl border-2 transition-all font-medium flex items-center justify-center gap-2 ${
-                    identity === person 
-                    ? 'border-brand-500 bg-brand-50 text-brand-700' 
-                    : 'border-slate-200 text-slate-600 hover:border-slate-300'
-                  }`}
-                >
-                  <div className={`w-3 h-3 rounded-full ${identity === person ? 'bg-brand-500' : 'bg-slate-300'}`} />
-                  {person}
-                </button>
-              ))}
-            </div>
-            <p className="text-sm text-slate-500 mt-2">
-              This setting filters your task views so you only see your personal tasks and shared tasks.
-            </p>
-          </section>
-
-          {/* Notifications Section */}
-          <section className="space-y-4 pt-4 border-t border-slate-100">
-            <div className="flex items-center gap-2 text-slate-800 font-semibold mb-2">
-              <Bell size={18} className="text-brand-500"/>
+              <Bell size={18} className="text-brand-500" />
               <h3>Notifications</h3>
             </div>
-            
+
             <div className="flex items-center justify-between bg-slate-50 p-4 rounded-xl border border-slate-100">
-              <label htmlFor="notifications-toggle" className="font-medium text-slate-700">Enable Push Notifications</label>
+              <label htmlFor="notifications-toggle" className="font-medium text-slate-700">
+                Enable Push Notifications
+              </label>
               <label className="relative inline-flex items-center cursor-pointer">
-                <input 
-                  type="checkbox" 
-                  id="notifications-toggle" 
+                <input
+                  type="checkbox"
+                  id="notifications-toggle"
                   className="sr-only peer"
                   checked={notificationsEnabled}
                   onChange={handleNotificationsToggle}
@@ -131,7 +153,7 @@ export default function SettingsPane({ isOpen, onClose }) {
             </div>
 
             <p className="text-sm text-slate-500">
-              Receive timely reminders for your scheduled tasks.
+              Receive timely reminders for your scheduled tasks on this device.
             </p>
 
             <div className="flex flex-col gap-2 pt-2">
@@ -141,7 +163,7 @@ export default function SettingsPane({ isOpen, onClose }) {
                 disabled={isTestingPush}
                 className="w-full py-2.5 px-4 rounded-xl border border-brand-200 bg-brand-50 hover:bg-brand-100 text-brand-700 text-xs font-semibold flex items-center justify-center gap-2 transition-all active:scale-[0.98] disabled:opacity-50"
               >
-                <Bell size={14} className={isTestingPush ? "animate-bounce" : ""} />
+                <Bell size={14} className={isTestingPush ? 'animate-bounce' : ''} />
                 {isTestingPush ? 'Sending Test Push...' : 'Send Test Notification Now'}
               </button>
               {testPushStatus && (
@@ -156,18 +178,16 @@ export default function SettingsPane({ isOpen, onClose }) {
                 disabled={isSyncing}
                 className="w-full py-2.5 px-4 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold flex items-center justify-center gap-2 transition-all active:scale-[0.98] disabled:opacity-50"
               >
-                <RefreshCw size={14} className={isSyncing ? "animate-spin text-brand-600" : "text-slate-500"} />
+                <RefreshCw size={14} className={isSyncing ? 'animate-spin text-brand-600' : 'text-slate-500'} />
                 {isSyncing ? 'Resyncing Reminders...' : 'Resync Recurring Reminders'}
               </button>
               {syncStatus && (
-                <p className="text-xs text-brand-600 font-medium text-center">
+                <p className="text-xs text-slate-700 font-medium text-center bg-slate-50 p-2 rounded-lg border border-slate-100 break-words">
                   {syncStatus}
                 </p>
               )}
             </div>
           </section>
-
-
         </div>
       </div>
     </div>

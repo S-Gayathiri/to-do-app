@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { format } from 'date-fns';
-import { TaskProvider } from './contexts/TaskContext';
+import { TaskProvider, useTasks } from './contexts/TaskContext';
 import Header from './components/Header';
 import SettingsPane from './components/SettingsPane';
 import DateSelector from './components/DateSelector';
@@ -12,45 +12,53 @@ import MorningBriefingModal from './components/MorningBriefingModal';
 import { Plus, Repeat } from 'lucide-react';
 
 function AppContent() {
+  const { tasksLoaded } = useTasks();
+
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isNewTaskOpen, setIsNewTaskOpen] = useState(false);
   const [newTaskDefaultBlock, setNewTaskDefaultBlock] = useState('morning');
   const [editingTask, setEditingTask] = useState(null);
-  
+
   const [isRecurringModalOpen, setIsRecurringModalOpen] = useState(false);
   const [editingRecurringTask, setEditingRecurringTask] = useState(null);
 
   const [isEveningReviewOpen, setIsEveningReviewOpen] = useState(false);
   const [isMorningBriefingOpen, setIsMorningBriefingOpen] = useState(false);
 
+  const checkRoutines = useCallback(() => {
+    if (!tasksLoaded) return;
+    const now = new Date();
+    const todayStr = format(now, 'yyyy-MM-dd');
+    const hour = now.getHours();
+
+    if (hour >= 20) {
+      if (localStorage.getItem('last_evening_review') !== todayStr) {
+        setIsEveningReviewOpen(true);
+        localStorage.setItem('last_evening_review', todayStr);
+      }
+    }
+
+    if (hour >= 6 && hour < 12) {
+      if (localStorage.getItem('last_morning_briefing') !== todayStr) {
+        setIsMorningBriefingOpen(true);
+        localStorage.setItem('last_morning_briefing', todayStr);
+      }
+    }
+  }, [tasksLoaded]);
+
   useEffect(() => {
-    const checkRoutines = () => {
-      const now = new Date();
-      const todayStr = format(now, 'yyyy-MM-dd');
-      
-      // Evening Review (8 PM or later)
-      if (now.getHours() >= 20) {
-        const lastReview = localStorage.getItem('last_evening_review');
-        if (lastReview !== todayStr) {
-          setIsEveningReviewOpen(true);
-          localStorage.setItem('last_evening_review', todayStr);
-        }
-      }
-      
-      // Morning Briefing (6 AM to 11 AM)
-      if (now.getHours() >= 6 && now.getHours() < 12) {
-        const lastBriefing = localStorage.getItem('last_morning_briefing');
-        if (lastBriefing !== todayStr) {
-          setIsMorningBriefingOpen(true);
-          localStorage.setItem('last_morning_briefing', todayStr);
-        }
-      }
-    };
-    
     checkRoutines();
     const interval = setInterval(checkRoutines, 60000);
-    return () => clearInterval(interval);
-  }, []);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') checkRoutines();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [checkRoutines]);
 
   const getCurrentTimeBlock = () => {
     const h = new Date().getHours();
@@ -78,19 +86,23 @@ function AppContent() {
 
   return (
     <div className="min-h-screen bg-slate-50 pb-20">
-      <Header onOpenSettings={() => setIsSettingsOpen(true)} />
-      
+      <Header
+        onOpenSettings={() => setIsSettingsOpen(true)}
+        onOpenEveningReview={() => setIsEveningReviewOpen(true)}
+      />
+
       <main className="max-w-md mx-auto">
         <DateSelector />
-
         <TimeBlocksView onOpenNewTask={openNewTask} onEditTask={openEditTask} />
       </main>
 
       {/* Floating Action Buttons */}
       <div className="fixed bottom-6 right-6 z-30 flex flex-col items-center gap-2.5">
-        {/* Recurrence + Button sitting above single + */}
-        <button 
-          onClick={() => { setEditingRecurringTask(null); setIsRecurringModalOpen(true); }}
+        <button
+          onClick={() => {
+            setEditingRecurringTask(null);
+            setIsRecurringModalOpen(true);
+          }}
           className="w-10 h-10 rounded-full bg-purple-600 text-white shadow-lg shadow-purple-500/25 hover:bg-purple-700 active:scale-95 transition-all flex items-center justify-center relative group"
           title="Add Recurring Task / Habit"
         >
@@ -100,8 +112,7 @@ function AppContent() {
           </span>
         </button>
 
-        {/* Single Task + Button */}
-        <button 
+        <button
           onClick={() => openNewTask(getCurrentTimeBlock())}
           className="w-14 h-14 rounded-full bg-brand-600 text-white shadow-xl shadow-brand-500/35 hover:bg-brand-700 active:scale-95 transition-all flex items-center justify-center"
           title="Quick Add Task"
@@ -111,19 +122,23 @@ function AppContent() {
       </div>
 
       <SettingsPane isOpen={isSettingsOpen} onClose={() => setIsSettingsOpen(false)} />
-      
-      {/* Standard Single Task Modal */}
-      <TaskEntryModal 
-        isOpen={isNewTaskOpen} 
-        onClose={() => { setIsNewTaskOpen(false); setEditingTask(null); }} 
+
+      <TaskEntryModal
+        isOpen={isNewTaskOpen}
+        onClose={() => {
+          setIsNewTaskOpen(false);
+          setEditingTask(null);
+        }}
         defaultBlock={newTaskDefaultBlock}
         editingTask={editingTask}
       />
 
-      {/* Dedicated Recurring Task Modal */}
       <RecurringTaskModal
         isOpen={isRecurringModalOpen}
-        onClose={() => { setIsRecurringModalOpen(false); setEditingRecurringTask(null); }}
+        onClose={() => {
+          setIsRecurringModalOpen(false);
+          setEditingRecurringTask(null);
+        }}
         editingTask={editingRecurringTask}
       />
 

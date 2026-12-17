@@ -1,296 +1,227 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import { format, addDays, addWeeks, addMonths } from 'date-fns';
-import { fetchSheetData, appendRow, updateRow, deleteRow, getSheetId } from '../services/googleSheets';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import { format, addDays } from 'date-fns';
+import {
+  fetchAllTasks,
+  createTaskRecord,
+  updateTaskRecord,
+  carryForwardTaskRecords,
+  deleteTaskRecord
+} from '../services/tasksApi';
 import { scheduleTaskReminder } from '../services/notifications';
+import { normalizeToYMD, parseYMDToDate } from '../utils/dateUtils';
 
 const TaskContext = createContext();
 
 export const useTasks = () => useContext(TaskContext);
 
 export const TaskProvider = ({ children }) => {
-  const [identity, setIdentity] = useState(() => localStorage.getItem('user_identity') || 'Pattu');
-  const [activeProfile, setActiveProfile] = useState(() => localStorage.getItem('active_profile') || 'PattuThangam');
   const [tasks, setTasks] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [tasksLoaded, setTasksLoaded] = useState(false);
   const [selectedDate, setSelectedDate] = useState(new Date());
+  const lastFetchRef = useRef(0);
+  const lastTodayRef = useRef(format(new Date(), 'yyyy-MM-dd'));
 
-  useEffect(() => {
-    localStorage.setItem('user_identity', identity);
-    if (activeProfile !== 'PattuThangam' && activeProfile !== identity) {
-      setActiveProfile(identity);
-      localStorage.setItem('active_profile', identity);
-    }
-  }, [identity]);
-
-  useEffect(() => {
-    localStorage.setItem('active_profile', activeProfile);
-  }, [activeProfile]);
-
-  const loadTasks = async () => {
-    setLoading(true);
+  const loadTasks = useCallback(async ({ silent = false } = {}) => {
+    lastFetchRef.current = Date.now();
+    if (!silent) setLoading(true);
     try {
-      const data = await fetchSheetData('A:K');
-      setTasks(data || []);
+      const data = await fetchAllTasks();
+      setTasks(data);
     } catch (error) {
-      console.error("Failed to fetch tasks from Google Sheets", error);
-      alert("Failed to read from Google Sheets: " + error.message);
+      console.error('Failed to fetch tasks from Google Sheets:', error);
+      if (!silent) {
+        alert('Failed to read tasks from Google Sheets: ' + error.message);
+      }
     } finally {
-      setLoading(false);
+      setTasksLoaded(true);
+      if (!silent) setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     loadTasks();
 
-    // Listen for Service Worker background updates (e.g. notification clicks)
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        const currentToday = format(new Date(), 'yyyy-MM-dd');
+        if (currentToday !== lastTodayRef.current) {
+          lastTodayRef.current = currentToday;
+          setSelectedDate(new Date());
+        }
+        if (Date.now() - lastFetchRef.current > 1500) {
+          loadTasks({ silent: true });
+        }
+      }
+    };
+
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
+    let handleSwMessage = null;
     if ('serviceWorker' in navigator) {
-      const handleSwMessage = (event) => {
-        if (event.data && event.data.type === 'TASK_UPDATED') {
+      handleSwMessage = (event) => {
+        if (event.data?.type === 'TASK_UPDATED') {
           const { action, taskId } = event.data;
           if (action === 'mark_done' && taskId) {
             const todayStr = format(new Date(), 'yyyy-MM-dd');
-            setTasks(prev => prev.map(t => {
-              if (t.id === taskId) {
-                const isRec = t.is_recurring === true || String(t.is_recurring).trim().toLowerCase() === 'true';
-                if (isRec) {
-                  const list = (t.completed_dates || '').toString().split(',').map(s => s.trim()).filter(Boolean);
+            setTasks(prev =>
+              prev.map(t => {
+                if (t.id !== taskId) return t;
+                if (t.is_recurring) {
+                  const list = String(t.completed_dates || '')
+                    .split(',')
+                    .map(s => s.trim())
+                    .filter(Boolean);
                   if (!list.includes(todayStr)) list.push(todayStr);
                   return { ...t, completed_dates: list.join(',') };
-                } else {
-                  return { ...t, is_completed: true };
                 }
-              }
-              return t;
-            }));
+                return { ...t, is_completed: true };
+              })
+            );
           }
-          // Fetch freshest data from Google Sheets in background
-          loadTasks();
+          loadTasks({ silent: true });
         }
       };
       navigator.serviceWorker.addEventListener('message', handleSwMessage);
-
-      // Auto-reload on window focus or tab visibility change
-      const handleVisibilityChange = () => {
-        if (document.visibilityState === 'visible') {
-          loadTasks();
-        }
-      };
-      window.addEventListener('focus', handleVisibilityChange);
-      document.addEventListener('visibilitychange', handleVisibilityChange);
-
-      return () => {
-        navigator.serviceWorker.removeEventListener('message', handleSwMessage);
-        window.removeEventListener('focus', handleVisibilityChange);
-        document.removeEventListener('visibilitychange', handleVisibilityChange);
-      };
     }
-  }, []);
+
+    return () => {
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      if (handleSwMessage && 'serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+      }
+    };
+  }, [loadTasks]);
 
   const addTask = async (taskData) => {
     setLoading(true);
     try {
       const newTask = {
         id: crypto.randomUUID(),
+        profile: 'PattuThangam',
         ...taskData,
         is_completed: false,
         created_at: new Date().toISOString(),
         completed_dates: taskData.completed_dates || ''
       };
-      
-      setTasks(prev => [...prev, newTask]);
-      scheduleTaskReminder(newTask); // Schedule reminder
 
-      await appendRow('A:K', [
-        newTask.id,
-        newTask.profile,
-        newTask.title,
-        newTask.task_date,
-        newTask.time_block,
-        newTask.is_completed,
-        newTask.reminder_time || '',
-        newTask.created_at,
-        newTask.is_recurring || false,
-        newTask.recurrence_pattern || '',
-        newTask.completed_dates || ''
-      ]);
+      setTasks(prev => [...prev, newTask]);
+      await createTaskRecord(newTask);
+      const schedRes = await scheduleTaskReminder(newTask);
+      if (schedRes && !schedRes.ok) {
+        alert(`Task saved, but reminder could not be scheduled: ${schedRes.error}`);
+      }
     } catch (error) {
-      console.error("Failed to add task", error);
-      alert("Failed to add task to Google Sheets: " + error.message);
-      loadTasks(); // revert on failure
+      console.error('Failed to add task:', error);
+      alert('Failed to add task to Google Sheets: ' + error.message);
+      loadTasks({ silent: true });
     } finally {
       setLoading(false);
     }
   };
 
   const updateTask = async (id, updates) => {
-    setLoading(true);
-    try {
-      let updatedTask = null;
-      setTasks(prev => prev.map(t => {
-        if (t.id === id) {
-          updatedTask = { ...t, ...updates };
-          return updatedTask;
-        }
-        return t;
-      }));
+    const existingTask = tasks.find(t => t.id === id);
+    if (!existingTask) return;
 
-      const data = await fetchSheetData('A:K');
-      const rowIndex = data.findIndex(row => row.id === id);
-      
-      if (rowIndex !== -1 && updatedTask) {
-        scheduleTaskReminder(updatedTask); // Schedule reminder
-        const sheetRow = rowIndex + 2;
-        
-        await updateRow(`A${sheetRow}:K${sheetRow}`, [
-          updatedTask.id,
-          updatedTask.profile,
-          updatedTask.title,
-          updatedTask.task_date,
-          updatedTask.time_block,
-          updatedTask.is_completed,
-          updatedTask.reminder_time || '',
-          updatedTask.created_at || new Date().toISOString(),
-          updatedTask.is_recurring || false,
-          updatedTask.recurrence_pattern || '',
-          updatedTask.completed_dates || ''
-        ]);
+    const updatedTask = { ...existingTask, ...updates };
+    setLoading(true);
+    setTasks(prev => prev.map(t => (t.id === id ? updatedTask : t)));
+
+    try {
+      await updateTaskRecord(updatedTask);
+      const schedRes = await scheduleTaskReminder(updatedTask);
+      if (schedRes && !schedRes.ok) {
+        alert(`Task updated, but reminder could not be scheduled: ${schedRes.error}`);
       }
     } catch (error) {
-      console.error("Failed to update task", error);
-      alert("Failed to update task in Google Sheets: " + error.message);
-      loadTasks(); // revert on failure
+      console.error('Failed to update task:', error);
+      alert('Failed to update task in Google Sheets: ' + error.message);
+      loadTasks({ silent: true });
     } finally {
       setLoading(false);
     }
-  };
-
-  const normalizeToYMD = (dStr) => {
-    if (!dStr) return '';
-    const s = String(dStr).trim();
-    if (s.includes('-')) {
-      const parts = s.split('-').map(Number);
-      if (parts.length >= 3) {
-        return `${parts[0]}-${String(parts[1]).padStart(2, '0')}-${String(parts[2]).padStart(2, '0')}`;
-      }
-    }
-    if (s.includes('/')) {
-      const parts = s.split('/').map(Number);
-      if (parts.length >= 3) {
-        const y = parts[2] > 1000 ? parts[2] : (2000 + parts[2]);
-        if (parts[0] > 12) {
-          return `${y}-${String(parts[1]).padStart(2, '0')}-${String(parts[0]).padStart(2, '0')}`;
-        } else {
-          return `${y}-${String(parts[0]).padStart(2, '0')}-${String(parts[1]).padStart(2, '0')}`;
-        }
-      }
-    }
-    return s;
   };
 
   const isTaskDueOnDate = (task, targetDate) => {
     if (!task) return false;
     const dateStr = typeof targetDate === 'string' ? targetDate : format(targetDate, 'yyyy-MM-dd');
     const taskStartStr = normalizeToYMD(task.task_date);
-    const isRecurring = task.is_recurring === true || String(task.is_recurring).trim().toLowerCase() === 'true';
+    const isRecurring = Boolean(task.is_recurring);
 
     if (!isRecurring) {
       return taskStartStr === dateStr;
     }
 
-    const pattern = (task.recurrence_pattern || '').trim().toLowerCase();
+    const pattern = String(task.recurrence_pattern || '').trim().toLowerCase();
     if (!pattern) {
       return taskStartStr === dateStr;
     }
 
-    const dateObj = typeof targetDate === 'string' 
-      ? (() => { const [y, m, d] = targetDate.split('-').map(Number); return new Date(y, m - 1, d); })()
-      : targetDate;
+    const dateObj = typeof targetDate === 'string' ? parseYMDToDate(targetDate) : targetDate;
+    if (!dateObj) return false;
 
-    // Yearly / Birthday / Anniversary reminder
     if (pattern === 'yearly' || pattern === 'annual') {
-      if (taskStartStr) {
-        const [startYear, startMonth, startDay] = taskStartStr.split('-').map(Number);
-        const targetYear = dateObj.getFullYear();
-        const targetMonth = dateObj.getMonth() + 1;
-        const targetDay = dateObj.getDate();
-
-        // Does not show if target date year is before the starting year
-        if (targetYear < startYear) return false;
-        return targetMonth === startMonth && targetDay === startDay;
-      }
-      return false;
+      const startDate = parseYMDToDate(taskStartStr);
+      if (!startDate) return false;
+      if (dateObj.getFullYear() < startDate.getFullYear()) return false;
+      return (
+        dateObj.getMonth() === startDate.getMonth() &&
+        dateObj.getDate() === startDate.getDate()
+      );
     }
 
-    // Recurring task: must start on or before target date
     if (taskStartStr && taskStartStr > dateStr) {
       return false;
     }
 
-    // Daily
     if (pattern === 'daily') {
       return true;
     }
 
-    const dayOfWeek = format(dateObj, 'EEE').toLowerCase(); // 'mon', 'tue', etc.
+    const dayOfWeek = format(dateObj, 'EEE').toLowerCase();
 
-    // Weekly
     if (pattern === 'weekly') {
-      if (taskStartStr) {
-        const [y, m, d] = taskStartStr.split('-').map(Number);
-        const taskStartDate = new Date(y, m - 1, d);
-        return format(taskStartDate, 'EEE').toLowerCase() === dayOfWeek;
-      }
-      return false;
+      const startDate = parseYMDToDate(taskStartStr);
+      return startDate ? format(startDate, 'EEE').toLowerCase() === dayOfWeek : false;
     }
 
-    // Monthly
     if (pattern === 'monthly') {
-      if (taskStartStr) {
-        const [y, m, d] = taskStartStr.split('-').map(Number);
-        return dateObj.getDate() === d;
-      }
-      return dateObj.getDate() === 1;
+      const startDate = parseYMDToDate(taskStartStr);
+      return startDate ? dateObj.getDate() === startDate.getDate() : dateObj.getDate() === 1;
     }
 
-    // Comma-separated days: e.g. "Mon,Tue,Wed,Thu,Fri" or "Sat,Sun"
     const days = pattern.split(',').map(s => s.trim().toLowerCase());
     return days.includes(dayOfWeek);
   };
 
   const isTaskCompletedOnDate = (task, targetDate) => {
     const dateStr = typeof targetDate === 'string' ? targetDate : format(targetDate, 'yyyy-MM-dd');
-    const isRecurring = task.is_recurring === true || String(task.is_recurring).trim().toLowerCase() === 'true';
-    if (!isRecurring) {
+    if (!task.is_recurring) {
       return Boolean(task.is_completed);
     }
-    const completedList = (task.completed_dates || '').toString().split(',').map(s => s.trim()).filter(Boolean);
+    const completedList = String(task.completed_dates || '')
+      .split(',')
+      .map(s => s.trim())
+      .filter(Boolean);
     return completedList.includes(dateStr);
   };
 
-  const getTasksForDate = (targetDate = selectedDate, profile = activeProfile) => {
-    const dateStr = typeof targetDate === 'string' ? targetDate : format(targetDate, 'yyyy-MM-dd');
-    return tasks
-      .filter(t => {
-        const taskProfile = t.profile || 'PattuThangam';
-        if (profile && profile !== 'PattuThangam') {
-          // In personal view (e.g. Pattu), show Pattu's tasks AND shared tasks
-          if (taskProfile !== profile && taskProfile !== 'PattuThangam') {
-            return false;
-          }
-        } else if (profile === 'PattuThangam') {
-          // In shared view, only show shared tasks
-          if (taskProfile !== 'PattuThangam') {
-            return false;
-          }
-        }
-        return isTaskDueOnDate(t, targetDate);
-      })
-      .map(t => ({
-        ...t,
-        is_completed: isTaskCompletedOnDate(t, targetDate),
-        display_date: dateStr
-      }));
-  };
+  const getTasksForDate = useCallback(
+    (targetDate = selectedDate) => {
+      const dateStr = typeof targetDate === 'string' ? targetDate : format(targetDate, 'yyyy-MM-dd');
+      return tasks
+        .filter(t => isTaskDueOnDate(t, targetDate))
+        .map(t => ({
+          ...t,
+          is_completed: isTaskCompletedOnDate(t, targetDate),
+          display_date: dateStr
+        }));
+    },
+    [tasks, selectedDate]
+  );
 
   const toggleTaskCompletion = async (id, targetDate = selectedDate) => {
     const dateStr = typeof targetDate === 'string' ? targetDate : format(targetDate, 'yyyy-MM-dd');
@@ -298,16 +229,15 @@ export const TaskProvider = ({ children }) => {
     if (!task) return;
 
     if (task.is_recurring) {
-      const completedList = (task.completed_dates || '').split(',').map(s => s.trim()).filter(Boolean);
+      const completedList = String(task.completed_dates || '')
+        .split(',')
+        .map(s => s.trim())
+        .filter(Boolean);
       const isDone = isTaskCompletedOnDate(task, dateStr);
-      let updatedCompletedList;
-      if (isDone) {
-        updatedCompletedList = completedList.filter(d => d !== dateStr);
-      } else {
-        updatedCompletedList = [...completedList.filter(d => d !== dateStr), dateStr];
-      }
-      const newCompletedDates = updatedCompletedList.join(',');
-      await updateTask(id, { completed_dates: newCompletedDates });
+      const updatedCompletedList = isDone
+        ? completedList.filter(d => d !== dateStr)
+        : [...completedList.filter(d => d !== dateStr), dateStr];
+      await updateTask(id, { completed_dates: updatedCompletedList.join(',') });
     } else {
       await updateTask(id, { is_completed: !task.is_completed });
     }
@@ -315,95 +245,74 @@ export const TaskProvider = ({ children }) => {
 
   const deleteTask = async (id) => {
     setTasks(prev => prev.filter(t => t.id !== id));
-
-    // Cancel any scheduled notification on the backend
-    fetch('/api/delete-task', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ taskId: id })
-    }).catch(err => console.error("Failed to delete QStash schedule:", err));
-    
     try {
-      const data = await fetchSheetData('A:K');
-      const rowIndex = data.findIndex(row => row.id === id);
-      if (rowIndex !== -1) {
-        const sheetId = await getSheetId('Tasks');
-        await deleteRow(sheetId, rowIndex + 1);
-      }
+      await deleteTaskRecord(id);
     } catch (error) {
-      console.error("Failed to delete", error);
-      alert("Failed to delete task in Google Sheets: " + error.message);
-      loadTasks();
+      if (error.message?.includes('Task not found')) return;
+      console.error('Failed to delete task:', error);
+      alert('Failed to delete task in Google Sheets: ' + error.message);
+      loadTasks({ silent: true });
     }
   };
 
   const carryForwardTasks = async (taskIdsToCarryForward) => {
+    const tomorrow = format(addDays(new Date(), 1), 'yyyy-MM-dd');
+    const tasksToUpdate = tasks.filter(
+      t => !t.is_recurring && taskIdsToCarryForward.includes(t.id)
+    );
+    if (tasksToUpdate.length === 0) return;
+
     setLoading(true);
+    setTasks(prev =>
+      prev.map(t =>
+        !t.is_recurring && taskIdsToCarryForward.includes(t.id)
+          ? { ...t, task_date: tomorrow }
+          : t
+      )
+    );
+
     try {
-      const tomorrow = format(addDays(new Date(), 1), 'yyyy-MM-dd');
-      // Only non-recurring tasks are carried forward to avoid breaking recurrence schedules
-      const tasksToUpdate = tasks.filter(t => !t.is_recurring && taskIdsToCarryForward.includes(t.id));
-      
-      if (tasksToUpdate.length === 0) return;
+      await carryForwardTaskRecords(
+        tasksToUpdate.map(t => t.id),
+        tomorrow
+      );
 
-      // Optimistically update locally
-      setTasks(prev => prev.map(t => {
-        if (taskIdsToCarryForward.includes(t.id) && !t.is_recurring) {
-          return { ...t, task_date: tomorrow };
-        }
-        return t;
-      }));
-
-      // Update in sheets
-      const data = await fetchSheetData('A:K');
-      
       for (const t of tasksToUpdate) {
-        const rowIndex = data.findIndex(row => row.id === t.id);
-        if (rowIndex !== -1) {
-          const sheetRow = rowIndex + 2;
-          const taskToUpdate = { ...data[rowIndex], task_date: tomorrow };
-          
-          await updateRow(`A${sheetRow}:K${sheetRow}`, [
-            taskToUpdate.id,
-            taskToUpdate.profile,
-            taskToUpdate.title,
-            taskToUpdate.task_date,
-            taskToUpdate.time_block,
-            taskToUpdate.is_completed,
-            taskToUpdate.reminder_time || '',
-            taskToUpdate.created_at || new Date().toISOString(),
-            taskToUpdate.is_recurring || false,
-            taskToUpdate.recurrence_pattern || '',
-            taskToUpdate.completed_dates || ''
-          ]);
-
-          if (taskToUpdate.reminder_time) {
-            scheduleTaskReminder(taskToUpdate);
+        if (t.reminder_time) {
+          const schedRes = await scheduleTaskReminder({ ...t, task_date: tomorrow });
+          if (schedRes && !schedRes.ok) {
+            alert(`Task carried forward, but reminder failed for "${t.title}": ${schedRes.error}`);
           }
         }
       }
     } catch (error) {
-      console.error("Failed to carry forward tasks", error);
-      alert("Failed to carry forward tasks: " + error.message);
-      loadTasks(); // revert on failure
+      console.error('Failed to carry forward tasks:', error);
+      alert('Failed to carry forward tasks: ' + error.message);
+      loadTasks({ silent: true });
     } finally {
       setLoading(false);
     }
   };
 
-  const allowedProfiles = ['PattuThangam', identity];
-
   return (
-    <TaskContext.Provider value={{
-      identity, setIdentity,
-      activeProfile, setActiveProfile,
-      allowedProfiles,
-      tasks, 
-      loading,
-      selectedDate, setSelectedDate,
-      addTask, updateTask, deleteTask, fetchTasks: loadTasks, carryForwardTasks,
-      isTaskDueOnDate, isTaskCompletedOnDate, getTasksForDate, toggleTaskCompletion
-    }}>
+    <TaskContext.Provider
+      value={{
+        tasks,
+        loading,
+        tasksLoaded,
+        selectedDate,
+        setSelectedDate,
+        addTask,
+        updateTask,
+        deleteTask,
+        fetchTasks: loadTasks,
+        carryForwardTasks,
+        isTaskDueOnDate,
+        isTaskCompletedOnDate,
+        getTasksForDate,
+        toggleTaskCompletion
+      }}
+    >
       {children}
     </TaskContext.Provider>
   );

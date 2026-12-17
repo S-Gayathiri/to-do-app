@@ -2,49 +2,13 @@ import React, { useState, useEffect, useRef } from 'react';
 import { X, Calendar as CalendarIcon, Clock, Check } from 'lucide-react';
 import { useTasks } from '../contexts/TaskContext';
 import { format, addDays } from 'date-fns';
-
-const TIME_BLOCKS = [
-  { id: 'morning', label: 'Morning', icon: '🌅', defaultTime: '09:00' },
-  { id: 'afternoon', label: 'Afternoon', icon: '☀️', defaultTime: '14:00' },
-  { id: 'evening', label: 'Evening', icon: '🌇', defaultTime: '19:00' },
-  { id: 'night', label: 'Night', icon: '🌙', defaultTime: '21:00' },
-];
-
-const HOURLY_TIMES = {
-  morning: [
-    { label: '6 AM', value: '06:00' },
-    { label: '7 AM', value: '07:00' },
-    { label: '8 AM', value: '08:00' },
-    { label: '9 AM', value: '09:00' },
-    { label: '10 AM', value: '10:00' },
-    { label: '11 AM', value: '11:00' },
-  ],
-  afternoon: [
-    { label: '12 PM', value: '12:00' },
-    { label: '1 PM', value: '13:00' },
-    { label: '2 PM', value: '14:00' },
-    { label: '3 PM', value: '15:00' },
-    { label: '4 PM', value: '16:00' },
-  ],
-  evening: [
-    { label: '5 PM', value: '17:00' },
-    { label: '6 PM', value: '18:00' },
-    { label: '7 PM', value: '19:00' },
-    { label: '8 PM', value: '20:00' },
-  ],
-  night: [
-    { label: '9 PM', value: '21:00' },
-    { label: '10 PM', value: '22:00' },
-    { label: '11 PM', value: '23:00' },
-    { label: '12 AM', value: '00:00' },
-  ]
-};
+import { TIME_BLOCKS, HOURLY_TIMES } from '../utils/timeBlocks';
+import { normalizeToYMD, normalizeTimeTo24h, safeFormatYMD } from '../utils/dateUtils';
 
 export default function TaskEntryModal({ isOpen, onClose, defaultBlock = 'morning', editingTask = null }) {
-  const { selectedDate, allowedProfiles, activeProfile, addTask, updateTask } = useTasks();
-  
+  const { selectedDate, addTask, updateTask } = useTasks();
+
   const [title, setTitle] = useState('');
-  const [profile, setProfile] = useState(activeProfile);
   const [timeBlock, setTimeBlock] = useState(defaultBlock);
   const [reminderTime, setReminderTime] = useState('');
   const [taskDate, setTaskDate] = useState(format(selectedDate, 'yyyy-MM-dd'));
@@ -52,7 +16,6 @@ export default function TaskEntryModal({ isOpen, onClose, defaultBlock = 'mornin
   const customDateInputRef = useRef(null);
   const customTimeInputRef = useRef(null);
 
-  // Generate 5 upcoming dates
   const today = new Date();
   const upcomingDates = [0, 1, 2, 3, 4].map(daysAhead => {
     const d = addDays(today, daysAhead);
@@ -60,7 +23,7 @@ export default function TaskEntryModal({ isOpen, onClose, defaultBlock = 'mornin
     let label = format(d, 'EEE');
     if (daysAhead === 0) label = 'Today';
     else if (daysAhead === 1) label = 'Tomorrow';
-    
+
     return {
       dateStr,
       label,
@@ -74,23 +37,19 @@ export default function TaskEntryModal({ isOpen, onClose, defaultBlock = 'mornin
     if (isOpen) {
       if (editingTask) {
         setTitle(editingTask.title || '');
-        setProfile(editingTask.profile || activeProfile);
         setTimeBlock(editingTask.time_block || defaultBlock);
-        setReminderTime(editingTask.reminder_time || '');
-        setTaskDate(editingTask.task_date || format(selectedDate, 'yyyy-MM-dd'));
+        setReminderTime(normalizeTimeTo24h(editingTask.reminder_time) || '09:00');
+        setTaskDate(normalizeToYMD(editingTask.task_date) || format(selectedDate, 'yyyy-MM-dd'));
       } else {
         setTitle('');
-        setProfile(activeProfile);
         setTimeBlock(defaultBlock);
-        
-        // Auto default reminder time for the block
         const blockDef = TIME_BLOCKS.find(b => b.id === defaultBlock);
         setReminderTime(blockDef ? blockDef.defaultTime : '09:00');
         setTaskDate(format(selectedDate, 'yyyy-MM-dd'));
       }
       setTimeout(() => inputRef.current?.focus(), 100);
     }
-  }, [isOpen, activeProfile, defaultBlock, selectedDate, editingTask]);
+  }, [isOpen, defaultBlock, selectedDate, editingTask]);
 
   const handleTimeBlockSelect = (blockId) => {
     setTimeBlock(blockId);
@@ -104,30 +63,23 @@ export default function TaskEntryModal({ isOpen, onClose, defaultBlock = 'mornin
     if (e) e.preventDefault();
     if (!title.trim()) return;
 
+    const payload = {
+      title: title.trim(),
+      profile: 'PattuThangam',
+      task_date: taskDate,
+      time_block: timeBlock,
+      reminder_time: reminderTime,
+      is_recurring: false,
+      recurrence_pattern: '',
+      completed_dates: ''
+    };
+
     if (editingTask) {
-      updateTask(editingTask.id, {
-        title: title.trim(),
-        profile,
-        task_date: taskDate,
-        time_block: timeBlock,
-        reminder_time: reminderTime,
-        is_recurring: false,
-        recurrence_pattern: '',
-        completed_dates: ''
-      });
+      updateTask(editingTask.id, payload);
     } else {
-      addTask({
-        title: title.trim(),
-        profile,
-        task_date: taskDate,
-        time_block: timeBlock,
-        reminder_time: reminderTime,
-        is_recurring: false,
-        recurrence_pattern: '',
-        completed_dates: ''
-      });
+      addTask(payload);
     }
-    
+
     onClose();
   };
 
@@ -147,14 +99,13 @@ export default function TaskEntryModal({ isOpen, onClose, defaultBlock = 'mornin
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/40 backdrop-blur-sm p-3 sm:p-0">
       <div className="bg-white w-full max-w-md rounded-3xl shadow-2xl overflow-hidden animate-slide-up sm:animate-fade-in pb-safe">
         <form onSubmit={handleSubmit}>
-          {/* Header */}
           <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
             <h2 className="text-base font-bold text-slate-800">
               {editingTask ? 'Edit Task' : 'Quick Add Task'}
             </h2>
-            <button 
-              type="button" 
-              onClick={onClose} 
+            <button
+              type="button"
+              onClick={onClose}
               className="p-1.5 rounded-full hover:bg-slate-100 text-slate-400 hover:text-slate-600 transition-colors"
             >
               <X size={18} />
@@ -162,7 +113,6 @@ export default function TaskEntryModal({ isOpen, onClose, defaultBlock = 'mornin
           </div>
 
           <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
-            {/* Task Description Input */}
             <div>
               <input
                 ref={inputRef}
@@ -175,7 +125,6 @@ export default function TaskEntryModal({ isOpen, onClose, defaultBlock = 'mornin
               />
             </div>
 
-            {/* 3x2 Matrix: 5 Upcoming Dates + 1 Date Picker */}
             <div className="space-y-1.5">
               <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider ml-1">
                 Select Date
@@ -202,11 +151,14 @@ export default function TaskEntryModal({ isOpen, onClose, defaultBlock = 'mornin
                   );
                 })}
 
-                {/* 6th Pill: Custom Date Picker */}
                 <div className="relative">
                   <button
                     type="button"
-                    onClick={() => customDateInputRef.current?.showPicker ? customDateInputRef.current.showPicker() : customDateInputRef.current?.focus()}
+                    onClick={() =>
+                      customDateInputRef.current?.showPicker
+                        ? customDateInputRef.current.showPicker()
+                        : customDateInputRef.current?.focus()
+                    }
                     className={`w-full h-full flex flex-col items-center justify-center py-2 px-1 rounded-xl text-xs transition-all ${
                       isCustomDate
                         ? 'bg-brand-600 text-white font-bold shadow-md shadow-brand-500/30 scale-[1.02]'
@@ -215,7 +167,7 @@ export default function TaskEntryModal({ isOpen, onClose, defaultBlock = 'mornin
                   >
                     <span className="flex items-center gap-1 font-semibold">
                       <CalendarIcon size={12} />
-                      {isCustomDate ? format(new Date(taskDate.split('-')[0], taskDate.split('-')[1] - 1, taskDate.split('-')[2]), 'MMM d') : 'Custom'}
+                      {isCustomDate ? safeFormatYMD(taskDate, 'MMM d', 'Custom') : 'Custom'}
                     </span>
                     <span className={`text-[10px] ${isCustomDate ? 'text-brand-100' : 'text-slate-400'}`}>
                       {isCustomDate ? 'Selected' : 'Pick date'}
@@ -226,13 +178,13 @@ export default function TaskEntryModal({ isOpen, onClose, defaultBlock = 'mornin
                     type="date"
                     value={taskDate}
                     onChange={e => e.target.value && setTaskDate(e.target.value)}
+                    onClick={(e) => e.currentTarget.showPicker?.()}
                     className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
                   />
                 </div>
               </div>
             </div>
 
-            {/* 4x1 Matrix: Time Blocks */}
             <div className="space-y-1.5">
               <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider ml-1">
                 Time Block
@@ -259,7 +211,6 @@ export default function TaskEntryModal({ isOpen, onClose, defaultBlock = 'mornin
               </div>
             </div>
 
-            {/* Hourly Times Matrix for the chosen Block */}
             <div className="space-y-1.5">
               <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider ml-1 flex items-center justify-between">
                 <span>Reminder Time</span>
@@ -286,7 +237,6 @@ export default function TaskEntryModal({ isOpen, onClose, defaultBlock = 'mornin
                   );
                 })}
 
-                {/* Custom Time Picker */}
                 <div className="relative">
                   <button
                     type="button"
@@ -315,40 +265,14 @@ export default function TaskEntryModal({ isOpen, onClose, defaultBlock = 'mornin
                         setReminderTime(e.target.value);
                       }
                     }}
+                    onClick={(e) => e.currentTarget.showPicker?.()}
                     className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
                   />
                 </div>
               </div>
             </div>
-
-            {/* Profile Selection */}
-            <div className="flex items-center justify-between pt-1">
-              <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider ml-1">
-                Assignee
-              </label>
-              <div className="flex gap-1.5">
-                {allowedProfiles.map(p => {
-                  const isSelected = profile === p;
-                  return (
-                    <button
-                      key={p}
-                      type="button"
-                      onClick={() => setProfile(p)}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all ${
-                        isSelected 
-                          ? 'bg-slate-800 text-white shadow-sm' 
-                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                      }`}
-                    >
-                      {p === 'PattuThangam' ? 'Shared' : p}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
           </div>
 
-          {/* Footer Submit */}
           <div className="p-4 border-t border-slate-100 bg-slate-50">
             <button
               type="submit"

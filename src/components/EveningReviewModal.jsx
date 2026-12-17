@@ -1,26 +1,29 @@
 import React, { useState, useEffect } from 'react';
-import { X, Calendar, ArrowRight, CheckSquare } from 'lucide-react';
+import { X, ArrowRight, CheckSquare } from 'lucide-react';
 import { useTasks } from '../contexts/TaskContext';
 import { format } from 'date-fns';
+import { normalizeToYMD } from '../utils/dateUtils';
 
 export default function EveningReviewModal({ isOpen, onClose }) {
-  const { tasks, selectedDate, carryForwardTasks } = useTasks();
+  const { tasks, carryForwardTasks } = useTasks();
   const [selectedTasks, setSelectedTasks] = useState([]);
 
-  const todayStr = format(selectedDate, 'yyyy-MM-dd');
-  
-  // Get incomplete one-off tasks for the current selected date (recurring tasks follow their own schedule)
-  const incompleteTasks = tasks.filter(t => !t.is_recurring && !t.is_completed && t.task_date === todayStr && t.id !== 'DELETED');
+  const todayStr = format(new Date(), 'yyyy-MM-dd');
+
+  const incompleteTasks = tasks.filter(
+    t => !t.is_recurring && !t.is_completed && normalizeToYMD(t.task_date) === todayStr
+  );
 
   useEffect(() => {
     if (isOpen) {
-      // Auto-select all by default
       setSelectedTasks(incompleteTasks.map(t => t.id));
     }
-  }, [isOpen, tasks]);
+    // Only auto-select when the modal opens
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen]);
 
   const toggleTask = (id) => {
-    setSelectedTasks(prev => 
+    setSelectedTasks(prev =>
       prev.includes(id) ? prev.filter(tId => tId !== id) : [...prev, id]
     );
   };
@@ -60,21 +63,27 @@ export default function EveningReviewModal({ isOpen, onClose }) {
                 Select tasks to carry forward to tomorrow:
               </p>
               {incompleteTasks.map(task => (
-                <div 
+                <div
                   key={task.id}
                   onClick={() => toggleTask(task.id)}
                   className={`p-4 rounded-xl border-2 transition-all cursor-pointer flex items-center gap-3 ${
-                    selectedTasks.includes(task.id) 
-                    ? 'border-brand-500 bg-brand-50' 
-                    : 'border-slate-100 bg-white hover:border-slate-200'
+                    selectedTasks.includes(task.id)
+                      ? 'border-brand-500 bg-brand-50'
+                      : 'border-slate-100 bg-white hover:border-slate-200'
                   }`}
                 >
-                  <div className={`w-5 h-5 rounded-md flex items-center justify-center ${
-                    selectedTasks.includes(task.id) ? 'bg-brand-500 text-white' : 'bg-slate-200'
-                  }`}>
+                  <div
+                    className={`w-5 h-5 rounded-md flex items-center justify-center ${
+                      selectedTasks.includes(task.id) ? 'bg-brand-500 text-white' : 'bg-slate-200'
+                    }`}
+                  >
                     {selectedTasks.includes(task.id) && <CheckSquare size={14} />}
                   </div>
-                  <span className={`font-medium ${selectedTasks.includes(task.id) ? 'text-brand-900' : 'text-slate-700'}`}>
+                  <span
+                    className={`font-medium ${
+                      selectedTasks.includes(task.id) ? 'text-brand-900' : 'text-slate-700'
+                    }`}
+                  >
                     {task.title}
                   </span>
                 </div>

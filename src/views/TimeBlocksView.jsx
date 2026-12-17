@@ -1,24 +1,29 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { useTasks } from '../contexts/TaskContext';
-import { format } from 'date-fns';
-import { CheckCircle2, Circle, AlertCircle, Star, Trash2, Plus, Pencil, Repeat } from 'lucide-react';
-
-const blocks = [
-  { id: 'morning', label: 'Morning', icon: '🌅', color: 'bg-amber-50 text-amber-900 border-amber-200' },
-  { id: 'afternoon', label: 'Afternoon', icon: '☀️', color: 'bg-blue-50 text-blue-900 border-blue-200' },
-  { id: 'evening', label: 'Evening', icon: '🌇', color: 'bg-orange-50 text-orange-900 border-orange-200' },
-  { id: 'night', label: 'Night', icon: '🌙', color: 'bg-indigo-50 text-indigo-900 border-indigo-200' }
-];
+import { CheckCircle2, Circle, Trash2, Plus, Pencil, Repeat } from 'lucide-react';
+import { TIME_BLOCKS } from '../utils/timeBlocks';
+import { timeToMinutes } from '../utils/dateUtils';
 
 export default function TimeBlocksView({ onOpenNewTask, onEditTask }) {
-  const { getTasksForDate, selectedDate, activeProfile, toggleTaskCompletion, deleteTask } = useTasks();
+  const { getTasksForDate, selectedDate, loading, tasksLoaded, toggleTaskCompletion, deleteTask } = useTasks();
 
-  const activeTasks = getTasksForDate(selectedDate, activeProfile);
+  const activeTasks = getTasksForDate(selectedDate);
+
+  if (loading && !tasksLoaded) {
+    return (
+      <div className="px-4 py-12 text-center text-slate-400 text-sm font-medium">
+        Loading your tasks...
+      </div>
+    );
+  }
 
   return (
     <div className="px-4 pb-24 space-y-4">
-      {blocks.map(block => {
-        const blockTasks = activeTasks.filter(t => t.time_block === block.id);
+      {TIME_BLOCKS.map(block => {
+        const blockTasks = activeTasks
+          .filter(t => t.time_block === block.id)
+          .sort((a, b) => timeToMinutes(a.reminder_time) - timeToMinutes(b.reminder_time));
+
         return (
           <div key={block.id} className={`rounded-2xl border ${block.color} overflow-hidden shadow-sm`}>
             <div className="flex items-center justify-between px-4 py-3 bg-white/50 backdrop-blur-sm border-b border-black/5">
@@ -26,14 +31,14 @@ export default function TimeBlocksView({ onOpenNewTask, onEditTask }) {
                 <span className="text-xl">{block.icon}</span>
                 <h3 className="font-bold">{block.label}</h3>
               </div>
-              <button 
+              <button
                 onClick={() => onOpenNewTask(block.id)}
                 className="p-1.5 rounded-lg hover:bg-black/5 transition-colors"
               >
                 <Plus size={18} />
               </button>
             </div>
-            
+
             <div className="p-2 space-y-2">
               {blockTasks.length === 0 ? (
                 <div className="py-4 text-center opacity-60 text-sm font-medium">
@@ -41,12 +46,12 @@ export default function TimeBlocksView({ onOpenNewTask, onEditTask }) {
                 </div>
               ) : (
                 blockTasks.map(task => (
-                  <TaskCard 
-                    key={task.id} 
-                    task={task} 
-                    onToggle={() => toggleTaskCompletion(task.id, selectedDate)} 
-                    onDelete={deleteTask} 
-                    onEdit={onEditTask} 
+                  <TaskCard
+                    key={task.id}
+                    task={task}
+                    onToggle={() => toggleTaskCompletion(task.id, selectedDate)}
+                    onDelete={deleteTask}
+                    onEdit={onEditTask}
                   />
                 ))
               )}
@@ -60,29 +65,37 @@ export default function TimeBlocksView({ onOpenNewTask, onEditTask }) {
 
 function TaskCard({ task, onToggle, onDelete, onEdit }) {
   return (
-    <div className={`flex items-start gap-3 p-3 rounded-xl bg-white shadow-sm border transition-all ${task.is_completed ? 'opacity-60 border-transparent' : 'border-slate-100'}`}>
-      <button 
+    <div
+      className={`flex items-start gap-3 p-3 rounded-xl bg-white shadow-sm border transition-all ${
+        task.is_completed ? 'opacity-60 border-transparent' : 'border-slate-100'
+      }`}
+    >
+      <button
         onClick={onToggle}
         className="mt-0.5 flex-shrink-0 text-slate-400 hover:text-brand-500 transition-colors"
       >
         {task.is_completed ? <CheckCircle2 className="text-brand-500" size={22} /> : <Circle size={22} />}
       </button>
-      
+
       <div className="flex-1 min-w-0">
         <p className={`font-semibold text-slate-800 ${task.is_completed ? 'line-through' : ''}`}>
           {task.title}
         </p>
         <div className="flex items-center gap-2 mt-1.5 flex-wrap">
           {task.is_recurring && (
-            <span className={`inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full ${
-              (task.recurrence_pattern || '').toLowerCase() === 'yearly'
-                ? 'text-pink-700 bg-pink-50 border border-pink-200/70'
-                : 'text-purple-700 bg-purple-50 border border-purple-200/60'
-            }`}>
+            <span
+              className={`inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full ${
+                (task.recurrence_pattern || '').toLowerCase() === 'yearly'
+                  ? 'text-pink-700 bg-pink-50 border border-pink-200/70'
+                  : 'text-purple-700 bg-purple-50 border border-purple-200/60'
+              }`}
+            >
               {(task.recurrence_pattern || '').toLowerCase() === 'yearly' ? (
                 <>🎂 Yearly</>
               ) : (
-                <><Repeat size={10} /> {task.recurrence_pattern === 'daily' ? 'Daily' : task.recurrence_pattern}</>
+                <>
+                  <Repeat size={10} /> {task.recurrence_pattern === 'daily' ? 'Daily' : task.recurrence_pattern}
+                </>
               )}
             </span>
           )}
@@ -93,15 +106,15 @@ function TaskCard({ task, onToggle, onDelete, onEdit }) {
           )}
         </div>
       </div>
-      
+
       <div className="flex flex-col gap-1 flex-shrink-0">
-        <button 
+        <button
           onClick={() => onEdit(task)}
           className="p-1.5 text-slate-300 hover:text-brand-500 hover:bg-slate-50 rounded-lg transition-colors"
         >
           <Pencil size={16} />
         </button>
-        <button 
+        <button
           onClick={() => onDelete(task.id)}
           className="p-1.5 text-slate-300 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors"
         >

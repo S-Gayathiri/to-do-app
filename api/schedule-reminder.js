@@ -1,67 +1,96 @@
-import { Client } from "@upstash/qstash";
+import { Client } from '@upstash/qstash';
+import { parseBody, isTruthy, readTasksSheet, rowsToTasks } from './utils/googleSheets.js';
 
 const qstashClient = new Client({
   token: process.env.VITE_QSTASH_TOKEN || process.env.QSTASH_TOKEN,
-  baseUrl: process.env.VITE_QSTASH_URL || process.env.QSTASH_URL || "https://qstash.upstash.io"
+  baseUrl: process.env.VITE_QSTASH_URL || process.env.QSTASH_URL || 'https://qstash.upstash.io'
 });
 
-const daysMap = { 'Sun': 0, 'Mon': 1, 'Tue': 2, 'Wed': 3, 'Thu': 4, 'Fri': 5, 'Sat': 6 };
+const daysMap = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 };
+
+function normalizeTimeZone(tz) {
+  if (!tz) return 'Asia/Kolkata';
+  if (tz === 'Asia/Calcutta') return 'Asia/Kolkata';
+  return tz;
+}
+
+function getTargetUrl(req) {
+  const prodUrl =
+    process.env.VERCEL_ENV === 'production' ? process.env.VERCEL_PROJECT_PRODUCTION_URL : null;
+  const host = prodUrl || req.headers.host;
+  const isLocal = host && (host.includes('localhost') || host.includes('127.0.0.1'));
+  const protocol = isLocal ? 'http' : prodUrl ? 'https' : req.headers['x-forwarded-proto'] || 'https';
+  return `${protocol}://${host}/api/send-push`;
+}
+
+function parseDateParts(taskDate) {
+  if (!taskDate) return null;
+  const s = String(taskDate).trim();
+  if (s.includes('-')) {
+    const parts = s.split('-').map(Number);
+    if (parts.length >= 3 && !parts.some(isNaN)) {
+      return { year: parts[0], month: parts[1], day: parts[2] };
+    }
+  }
+  if (s.includes('/')) {
+    const parts = s.split('/').map(Number);
+    if (parts.length >= 3 && !parts.some(isNaN)) {
+      const year = parts[2] > 1000 ? parts[2] : 2000 + parts[2];
+      if (parts[0] > 12) {
+        return { year, month: parts[1], day: parts[0] };
+      }
+      return { year, month: parts[0], day: parts[1] };
+    }
+  }
+  return null;
+}
+
+function parseTimeParts(timeStr) {
+  const str = String(timeStr || '09:00').trim().toLowerCase();
+  const isPM = str.includes('pm');
+  const isAM = str.includes('am');
+  const clean = str.replace(/[^\d:]/g, '');
+  const parts = clean.split(':').map(Number);
+  let hours = !isNaN(parts[0]) ? parts[0] : 9;
+  const minutes = parts.length > 1 && !isNaN(parts[1]) ? parts[1] : 0;
+  if (isPM && hours < 12) hours += 12;
+  if (isAM && hours === 12) hours = 0;
+  return { hours, minutes };
+}
 
 function getCronFromPattern(pattern, timeStr, timeZone = 'Asia/Kolkata', taskDate = null) {
-  const [hoursStr, minutesStr] = (timeStr || '09:00').split(':');
-  const hours = parseInt(hoursStr, 10);
-  const minutes = parseInt(minutesStr, 10);
-  const tz = timeZone || 'Asia/Kolkata';
-
+  const { hours, minutes } = parseTimeParts(timeStr);
+  const tz = normalizeTimeZone(timeZone);
   const cleanPattern = (pattern || 'daily').trim().toLowerCase();
+  const dateParts = parseDateParts(taskDate);
 
   if (cleanPattern === 'daily') {
     return `CRON_TZ=${tz} ${minutes} ${hours} * * *`;
   }
 
   if (cleanPattern === 'yearly' || cleanPattern === 'annual') {
-    let month = 1;
-    let day = 1;
-    if (taskDate) {
-      const parts = taskDate.split('-').map(Number);
-      if (parts.length >= 3) {
-        month = parts[1]; // 1-12
-        day = parts[2];   // 1-31
-      }
-    }
+    const month = dateParts ? dateParts.month : 1;
+    const day = dateParts ? dateParts.day : 1;
     return `CRON_TZ=${tz} ${minutes} ${hours} ${day} ${month} *`;
   }
 
   if (cleanPattern === 'monthly') {
-    let day = 1;
-    if (taskDate) {
-      const parts = taskDate.split('-').map(Number);
-      if (parts.length >= 3) {
-        day = parts[2];
-      }
-    }
+    const day = dateParts ? dateParts.day : 1;
     return `CRON_TZ=${tz} ${minutes} ${hours} ${day} * *`;
   }
 
   if (cleanPattern === 'weekly') {
-    let dayOfWeek = 0; // default Sunday
-    if (taskDate) {
-      const [y, m, d] = taskDate.split('-').map(Number);
-      dayOfWeek = new Date(y, m - 1, d).getDay();
+    let dayOfWeek = 0;
+    if (dateParts) {
+      dayOfWeek = new Date(dateParts.year, dateParts.month - 1, dateParts.day).getDay();
     }
     return `CRON_TZ=${tz} ${minutes} ${hours} * * ${dayOfWeek}`;
   }
 
-  // Handle comma-separated days, e.g. "Mon,Tue,Wed,Thu,Fri" or "Sat,Sun"
-  const rawDays = pattern.split(',').map(s => s.trim());
-  const dayIndices = [];
-
-  for (const day of rawDays) {
-    const dayIndex = daysMap[day];
-    if (dayIndex !== undefined) {
-      dayIndices.push(dayIndex);
-    }
-  }
+  const rawDays = cleanPattern.split(',').map(s => s.trim()).filter(Boolean);
+  const dayIndices = rawDays
+    .map(day => daysMap[day])
+    .filter(idx => idx !== undefined);
 
   if (dayIndices.length === 0 || dayIndices.length === 7) {
     return `CRON_TZ=${tz} ${minutes} ${hours} * * *`;
@@ -72,69 +101,104 @@ function getCronFromPattern(pattern, timeStr, timeZone = 'Asia/Kolkata', taskDat
 }
 
 export default async function handler(req, res) {
+  if (req.method === 'GET') {
+    try {
+      const schedules = await qstashClient.schedules.list();
+      return res.status(200).json({
+        count: schedules.length,
+        schedules: schedules.map(s => ({
+          scheduleId: s.scheduleId,
+          cron: s.cron,
+          destination: s.destination,
+          isPaused: Boolean(s.isPaused)
+        }))
+      });
+    } catch (error) {
+      console.error('Failed to list QStash schedules:', error);
+      return res.status(500).json({ error: error.message || 'Failed to list QStash schedules' });
+    }
+  }
+
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
   try {
-    let body = req.body;
-    if (typeof body === 'string') {
-      try {
-        body = JSON.parse(body);
-      } catch (e) {}
+    const body = parseBody(req);
+
+    if (body.action === 'cleanup') {
+      const rows = await readTasksSheet();
+      const tasks = rowsToTasks(rows);
+      const validScheduleIds = new Set(
+        tasks
+          .filter(t => t.is_recurring && t.reminder_time)
+          .map(t => `task-${String(t.id).trim()}`)
+      );
+
+      const schedules = await qstashClient.schedules.list();
+      let deletedCount = 0;
+
+      for (const s of schedules) {
+        if (s.scheduleId?.startsWith('task-') && !validScheduleIds.has(s.scheduleId)) {
+          try {
+            await qstashClient.schedules.delete(s.scheduleId);
+            deletedCount++;
+          } catch (err) {
+            console.warn(`Failed to delete orphaned schedule ${s.scheduleId}:`, err.message);
+          }
+        }
+      }
+
+      return res.status(200).json({
+        success: true,
+        deletedCount,
+        remainingCount: schedules.length - deletedCount
+      });
     }
 
-    const { 
-      taskId, 
-      title, 
-      reminderTimeISO, 
-      reminder_time, 
+    const {
+      taskId,
+      title,
+      reminderTimeISO,
+      reminder_time,
       task_date,
       timeZone,
-      is_recurring, 
-      recurrence_pattern, 
-      profile, 
-      is_urgent, 
-      is_important 
-    } = body || {};
+      is_recurring,
+      recurrence_pattern,
+      is_snooze
+    } = body;
 
-    const tz = timeZone || 'Asia/Kolkata';
-    const isRecurring = is_recurring === true || is_recurring === 'true' || is_recurring === 'TRUE';
+    const tz = normalizeTimeZone(timeZone);
+    const isRecurring = isTruthy(is_recurring);
+    const isSnooze = isTruthy(is_snooze);
 
     if (!title && !taskId) {
       return res.status(400).json({ error: 'Missing title or taskId' });
     }
 
-    // Determine the base URL dynamically based on the incoming request (default to https on production)
-    const host = req.headers.host;
-    const isLocal = host && (host.includes('localhost') || host.includes('127.0.0.1'));
-    const protocol = isLocal ? 'http' : (req.headers['x-forwarded-proto'] || 'https');
-    const targetUrl = `${protocol}://${host}/api/send-push`;
+    const targetUrl = getTargetUrl(req);
 
-    // Always delete any existing recurring QStash schedule for this task to avoid duplicates/orphaned schedules
-    if (taskId) {
+    // Clear recurring schedule only when reminder was removed or task is non-recurring
+    if (taskId && !isSnooze && (!reminder_time || !isRecurring)) {
       try {
         await qstashClient.schedules.delete(`task-${taskId}`);
-      } catch (e) {
-        // Ignore if schedule did not exist
+      } catch {
+        // Ignore if no recurring schedule existed
       }
     }
 
-    // If reminder was cleared / no reminder time specified, stop here (schedule deleted above)
     if (!reminder_time) {
       return res.status(200).json({ success: true, message: 'No reminder time set, schedule cleared' });
     }
 
-    // 1. If recurring task with a reminder time: create recurring QStash schedule
-    if (isRecurring && recurrence_pattern && reminder_time) {
+    // 1. Recurring task: upsert recurring QStash schedule
+    if (isRecurring && recurrence_pattern && !isSnooze) {
       const cron = getCronFromPattern(recurrence_pattern, reminder_time, tz, task_date);
       const scheduleResponse = await qstashClient.schedules.create({
         scheduleId: `task-${taskId}`,
         destination: targetUrl,
         cron,
-        headers: {
-          'Content-Type': 'application/json'
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           taskId,
           title,
@@ -142,25 +206,20 @@ export default async function handler(req, res) {
           task_date,
           timeZone: tz,
           is_recurring: true,
-          recurrence_pattern,
-          message: "It's time to work on your task!",
-          profile,
-          is_urgent,
-          is_important
+          recurrence_pattern
         })
       });
 
-      console.log(`Created recurring schedule task-${taskId}: cron=${cron}, target=${targetUrl}`);
-      return res.status(200).json({ success: true, scheduleId: scheduleResponse.scheduleId, cron });
+      return res.status(200).json({ success: true, scheduleId: scheduleResponse.scheduleId, cron, targetUrl });
     }
 
-    // 2. Non-recurring task: schedule one-off message
+    // 2. Non-recurring task (or one-off snooze): schedule one-off message
     if (!reminderTimeISO) {
       return res.status(400).json({ error: 'Missing reminderTimeISO' });
     }
 
     const reminderTime = new Date(reminderTimeISO);
-    if (reminderTime.getTime() < Date.now()) {
+    if (isNaN(reminderTime.getTime()) || reminderTime.getTime() < Date.now()) {
       return res.status(400).json({ error: 'Reminder time must be in the future' });
     }
 
@@ -171,23 +230,19 @@ export default async function handler(req, res) {
       body: {
         taskId,
         title,
-        message: "It's time to work on your task!",
-        profile,
-        is_urgent,
-        is_important,
         reminder_time,
         task_date: targetDateStr,
         reminderTimeISO,
         timeZone: tz,
-        is_recurring: false
+        is_recurring: false,
+        is_snooze: isSnooze
       },
       notBefore: Math.floor(reminderTime.getTime() / 1000)
     });
 
-    console.log(`Published one-off reminder task-${taskId} for ${reminderTimeISO} (messageId: ${response.messageId})`);
-    return res.status(200).json({ success: true, messageId: response.messageId });
+    return res.status(200).json({ success: true, messageId: response.messageId, targetUrl });
   } catch (error) {
     console.error('QStash scheduling error:', error);
-    return res.status(500).json({ error: 'Failed to schedule reminder', details: error.message });
+    return res.status(500).json({ error: error.message || 'Failed to schedule reminder' });
   }
 }

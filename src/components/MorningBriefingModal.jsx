@@ -1,36 +1,29 @@
 import React, { useState, useEffect } from 'react';
-import { format } from 'date-fns';
 import { useTasks } from '../contexts/TaskContext';
 
+const MORNING_QUOTES = [
+  "Good morning! Let's conquer the day with a smile and a lot of coffee! ☕",
+  "Rise and shine! The world is waiting for your awesomeness! ✨",
+  "Wake up and smell the inspiration! You're going to crush it today! 🚀",
+  "It's a beautiful morning to chase some goals! 💪",
+  "Time to get out of bed and into the zone! 🎯",
+  "A new day, a new chance to be incredibly productive! 😉",
+  "Ready, set, hustle! Let's make today count! 🔥"
+];
+
 export default function MorningBriefingModal({ isOpen, onClose }) {
-  const { getTasksForDate, activeProfile } = useTasks();
-  const [quotes] = useState([
-    "Good morning! Let's conquer the day with a smile and a lot of coffee! ☕",
-    "Rise and shine! The world is waiting for your awesomeness! ✨",
-    "Wake up and smell the inspiration! You're going to crush it today! 🚀",
-    "It's a beautiful morning to chase some goals! 💪",
-    "Time to get out of bed and into the zone! 🎯",
-    "A new day, a new chance to be incredibly productive (or pretend to be)! 😉",
-    "Ready, set, hustle! Let's make today count! 🔥"
-  ]);
-  const [todaysTasks, setTodaysTasks] = useState([]);
-  const [randomQuote, setRandomQuote] = useState('');
+  const { getTasksForDate } = useTasks();
+  const [randomQuote, setRandomQuote] = useState(MORNING_QUOTES[0]);
 
   useEffect(() => {
     if (isOpen) {
-      const today = new Date();
-      const pattuThangamTasks = getTasksForDate(today, 'PattuThangam');
-      const profileTasks = activeProfile !== 'PattuThangam' ? getTasksForDate(today, activeProfile) : [];
-      
-      const allTodayTasks = [...profileTasks, ...pattuThangamTasks].filter(t => !t.is_completed);
-      setTodaysTasks(allTodayTasks);
-      
-      // Select a random quote
-      setRandomQuote(quotes[Math.floor(Math.random() * quotes.length)]);
+      setRandomQuote(MORNING_QUOTES[Math.floor(Math.random() * MORNING_QUOTES.length)]);
     }
-  }, [isOpen, activeProfile, quotes, getTasksForDate]);
+  }, [isOpen]);
 
   if (!isOpen) return null;
+
+  const todaysTasks = getTasksForDate(new Date()).filter(t => !t.is_completed);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm animate-fade-in">
